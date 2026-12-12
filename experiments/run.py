@@ -1,0 +1,124 @@
+"""Lancement de toutes les expériences, sans réentraîner pour chaque jeu de test."""
+import argparse, dataclasses, hashlib, json, platform, time
+from dataclasses import dataclass
+from pathlib import Path
+import numpy as np
+import pandas as pd
+import torch
+from src.data import prepare,FEATURES
+from src.model import FraudMLP,seed_all,flatten,load_vector,train_local
+from src.aggregations import METHODS,aggregate
+from src.defenses import DEFENSES,defend
+from src.attacks import apply_data_poisoning,poison_dataset_backdoor
+from src.evaluate import evaluate,metrics,predict
+
+ATTACKS=['none','data_poisoning','backdoor','model_poisoning']
+@dataclass
+class Config:
+    rounds:int=30
+    local_epochs:int=3
+    batch_size:int=256
+    lr:float=.03
+    pos_weight:float=1.0
+    mu:float=.01
+    beta:float=.9
+    threshold:float=.5
+    clip_norm:float=1.0
+    seed:int=42
+    malicious_client:int=1
+    data_poison_rate:float=.5
+    backdoor_rate:float=.3
+    trigger_indices:tuple=(0,1)
+    trigger_value:float=5.
+    model_poison_scale:float=-5.
+    device:str='auto'
+
+def sync(device):
+    if device.type=='cuda':torch.cuda.synchronize()
+def atomic_json(path,obj):
+    tmp=path.with_suffix('.tmp'); tmp.write_text(json.dumps(obj,indent=2,allow_nan=False)); tmp.replace(path)
+def atomic_torch(path,obj):
+    tmp=path.with_suffix('.tmp'); torch.save(obj,tmp); tmp.replace(path)
+def poison_client(data,attack,cfg):
+    x,y,t=data
+    if attack=='data_poisoning': x,y=apply_data_poisoning(x,y,poison_rate=cfg.data_poison_rate,seed=cfg.seed+700)
+    elif attack=='backdoor': x,y=poison_dataset_backdoor(x,y,poison_rate=cfg.backdoor_rate,trigger_indices=list(cfg.trigger_indices),trigger_value=cfg.trigger_value,seed=cfg.seed+700)
+    return x,y,t
+
+def run_one(root, group, name, method, epochs, clients, val, tests, cfg, device, signature, attack='none',defense='none',local_idx=None):
+    folder=root/group/name; folder.mkdir(parents=True,exist_ok=True)
+    meta={'group':group,'experiment':name,'method':method,'attack':attack,'defense':defense,'epochs':list(epochs),'local_client':local_idx,'signature':signature}
+    result_file=folder/'metrics.json'; checkpoint=folder/'checkpoint.pt'
+    if result_file.exists():
+        result=json.loads(result_file.read_text()); assert result['signature']==signature,'Configuration incompatible avec les résultats existants'
+        print('SKIP',group,name,flush=True); return result
+    seed_all(cfg.seed); d=clients[0][0].shape[1]; model=FraudMLP(d).to(device); local=FraudMLP(d).to(device); initial=flatten(model)
+    velocity=torch.zeros_like(initial); control=torch.zeros_like(initial); controls=[torch.zeros_like(initial) for _ in clients]
+    history=[]; start=1; train_total=agg_total=val_total=0.
+    if checkpoint.exists():
+        ck=torch.load(checkpoint,map_location=device,weights_only=True)
+        assert ck['signature']==signature
+        initial,velocity,control,controls=ck['weights'],ck['velocity'],ck['control'],ck['controls']; history=ck['history']; start=ck['round']+1
+        train_total,agg_total,val_total=ck['times']
+    ids=list(range(3)) if local_idx is None else [local_idx-1]
+    counts=[len(clients[i][1]) for i in ids]
+    local_data=[poison_client(c,attack,cfg) if i==cfg.malicious_client-1 else c for i,c in enumerate(clients)]
+    for rnd in range(start,cfg.rounds+1):
+        vectors=[]; steps=[]; losses=[]; new_controls=[]
+        sync(device); tic=time.perf_counter()
+        for i in ids:
+            w,k,loss,c=train_local(local,local_data[i],initial,epochs[i],cfg,cfg.seed+1000*rnd+i,device,method,control,controls[i])
+            if i==cfg.malicious_client-1 and attack=='model_poisoning': w=initial+cfg.model_poison_scale*(w-initial)
+            vectors.append(w); steps.append(k); losses.append(loss); new_controls.append(c)
+        sync(device); train_sec=time.perf_counter()-tic; train_total+=train_sec; tic=time.perf_counter(); permutations=0; info={}; norms=[float((w-initial).norm()) for w in vectors]
+        if group=='security':
+            updated,info,norms=defend(defense,initial,vectors,counts,cfg.clip_norm)
+        else:
+            updated,velocity,permutations=aggregate(method,initial,vectors,counts,steps,velocity,cfg.beta,d)
+        if method=='scaffold':
+            for i,c in zip(ids,new_controls): controls[i]=c
+            control=torch.stack(controls).mean(0)
+        initial=updated; load_vector(model,initial); sync(device); agg_sec=time.perf_counter()-tic; agg_total+=agg_sec
+        tic=time.perf_counter(); v=metrics(val[1],val[2],predict(model,val[0],device),cfg.threshold); sync(device); eval_sec=time.perf_counter()-tic; val_total+=eval_sec
+        row={'round':rnd,'train_loss':float(np.average(losses,weights=counts)),'train_seconds':train_sec,'aggregation_seconds':agg_sec,'validation_seconds':eval_sec,'local_steps':sum(steps),'permuted_neurons':permutations,**{f'client_{i+1}_steps':k for i,k in zip(ids,steps)},**{f'client_{i+1}_update_norm':n for i,n in zip(ids,norms)},**info,**v}
+        history.append(row)
+        atomic_torch(checkpoint,{'signature':signature,'round':rnd,'weights':initial,'velocity':velocity,'control':control,'controls':controls,'history':history,'times':[train_total,agg_total,val_total]})
+        pd.DataFrame(history).to_csv(folder/'history.csv',index=False)
+        print(f'{group}/{name} | round {rnd:02d}/{cfg.rounds} | val F1={v["f1"]:.4f}',flush=True)
+    pd.DataFrame(history).to_csv(folder/'history.csv',index=False)
+    load_vector(model,initial); final={}; times={}
+    for k,data in tests.items():
+        tic=time.perf_counter(); final[k]=evaluate(model,data,device,cfg); sync(device); times[k]=time.perf_counter()-tic
+    atomic_torch(folder/'model.pt',{'state_dict':model.cpu().state_dict(),'input_dim':d,'threshold':cfg.threshold,'features':FEATURES})
+    result={**meta,'rounds':cfg.rounds,'train_seconds':train_total,'aggregation_seconds':agg_total,'validation_seconds':val_total,'test_seconds':times,'tests':final}
+    atomic_json(result_file,result); return result
+
+def main():
+    p=argparse.ArgumentParser(); p.add_argument('--data-dir',required=True); p.add_argument('--output',default='results'); p.add_argument('--source',choices=['auto','raw','processed'],default='auto'); p.add_argument('--suite',choices=['all','aggregations','security','heterogeneous','local'],default='all'); p.add_argument('--smoke',action='store_true'); p.add_argument('--rounds',type=int,default=30); p.add_argument('--seed',type=int,default=42); p.add_argument('--lr',type=float,default=.03); p.add_argument('--pos-weight',type=float,default=1.); p.add_argument('--device',choices=['auto','cpu','cuda'],default='auto'); p.add_argument('--threads',type=int,default=2); p.add_argument('--malicious-client',type=int,choices=[1,2,3],default=1); a=p.parse_args()
+    if a.rounds<1 or a.lr<=0 or a.pos_weight<=0: p.error('Hyperparamètres invalides')
+    cfg=Config(rounds=1 if a.smoke else a.rounds,local_epochs=1 if a.smoke else 3,seed=a.seed,lr=a.lr,pos_weight=a.pos_weight,device=a.device,malicious_client=a.malicious_client,batch_size=64 if a.smoke else 256)
+    torch.set_num_threads(a.threads); device=torch.device('cuda' if a.device=='auto' and torch.cuda.is_available() else ('cpu' if a.device=='auto' else a.device)); print('Device:',device,flush=True)
+    if device.type=='cuda' and not torch.cuda.is_available():raise RuntimeError('CUDA indisponible')
+    torch.use_deterministic_algorithms(True,warn_only=True)
+    root=Path(a.output); root.mkdir(parents=True,exist_ok=True)
+    clients,val,tests,mode=prepare(a.data_dir,root/'dataset',cfg.seed,a.source,a.smoke)
+    digest=hashlib.sha256()
+    for split in clients+[val]+list(tests.values()):
+        for arr in split: digest.update(np.ascontiguousarray(arr).tobytes())
+    config={**dataclasses.asdict(cfg),'source':mode,'smoke':a.smoke,'data_sha256':digest.hexdigest(),'actual_device':str(device),'torch':str(torch.__version__),'python':platform.python_version()}
+    code=hashlib.sha256(); project=Path(__file__).resolve().parents[1]
+    for path in sorted((project/'src').glob('*.py'))+[Path(__file__)]:code.update(path.read_bytes())
+    config['code_sha256']=code.hexdigest(); sig=hashlib.sha256(json.dumps(config,sort_keys=True).encode()).hexdigest()
+    config_path=root/'config.json'
+    if config_path.exists() and json.loads(config_path.read_text())['signature']!=sig:raise ValueError('Résultats existants incompatibles : choisir un autre --output')
+    atomic_json(config_path,{**config,'signature':sig})
+    equal=[cfg.local_epochs]*3; unequal=[1,2,3] if a.smoke else [1,3,5]; jobs=[]
+    if a.suite in ('all','aggregations'): jobs += [('aggregations',m,m,equal,'none','none',None) for m in METHODS]
+    if a.suite in ('all','heterogeneous'): jobs += [('heterogeneous',m,m,unequal,'none','none',None) for m in ['fedavg','fedprox','fednova','hybrid']]
+    if a.suite in ('all','security'): jobs += [('security',f'{at}__{de}','fedavg',equal,at,de,None) for at in ATTACKS for de in DEFENSES]
+    if a.suite in ('all','local'): jobs += [('local',f'client_{i}','fedavg',equal,'none','none',i) for i in (1,2,3)]
+    for group,name,method,epochs,attack,defense,local_idx in jobs:
+        run_one(root,group,name,method,epochs,clients,val,tests,cfg,device,sig,attack,defense,local_idx)
+    from experiments.plots import export_all
+    export_all(root)
+if __name__=='__main__': main()
