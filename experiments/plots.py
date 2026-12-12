@@ -13,11 +13,21 @@ ORDER=['fedavg','fedprox','fednova','fedma','hybrid','fedavgm','scaffold']; ATT=
 def save(fig,path):fig.tight_layout();fig.savefig(path,dpi=160,bbox_inches='tight');plt.close(fig)
 def export_all(root):
     root=Path(root); plots=root/'plots'; tables=root/'tables'; plots.mkdir(exist_ok=True);tables.mkdir(exist_ok=True)
-    rows=[]; hist=[]
+    rows=[]; hist=[]; status=[]
     for path in sorted(root.glob('*/*/metrics.json')):
         r=json.loads(path.read_text()); meta={k:r[k] for k in ['group','experiment','method','attack','defense','local_client','train_seconds','aggregation_seconds','validation_seconds']}
         for test,vals in r['tests'].items(): rows.append({**meta,'test':test,'test_seconds':r['test_seconds'][test],**vals})
-        h=pd.read_csv(path.parent/'history.csv'); h['group']=r['group'];h['experiment']=r['experiment'];hist.append(h)
+        h=pd.read_csv(path.parent/'history.csv'); h['group']=r['group'];h['experiment']=r['experiment'];h['status']='completed';hist.append(h)
+        status.append({'group':r['group'],'experiment':r['experiment'],'status':'completed','last_completed_round':r['rounds']})
+    for path in sorted(root.glob('*/*/failure.json')):
+        r=json.loads(path.read_text()); status.append(r)
+        if (path.parent/'metrics.json').exists(): raise ValueError(f'Statuts incompatibles: {path.parent}')
+        hp=path.parent/'history.csv'
+        if hp.exists() and r['last_completed_round']>0:
+            h=pd.read_csv(hp); h=h[h['round']<=r['last_completed_round']].copy()
+            h['group']=r['group'];h['experiment']=r['experiment'];h['status']='numerical_divergence';hist.append(h)
+    pd.DataFrame(status).to_csv(tables/'experiment_status.csv',index=False)
+    if hist: pd.concat(hist,ignore_index=True).to_csv(tables/'all_histories.csv',index=False)
     if not rows:return
     all_df=pd.DataFrame(rows); all_df.to_csv(tables/'all_metrics.csv',index=False); H=pd.concat(hist,ignore_index=True); H.to_csv(tables/'all_histories.csv',index=False)
     dist=pd.read_csv(root/'dataset'/'data_distribution.csv'); fig,ax=plt.subplots(figsize=(10,4));dist[dist['split'].str.startswith('client')].set_index('split')[[f'type_{i}' for i in range(4)]].plot.bar(stacked=True,ax=ax);ax.set_ylabel('Transactions');ax.set_xlabel('');ax.legend(['Normales','Fraude 1','Fraude 2','Fraude 3']);save(fig,plots/'data_distribution.png')
@@ -27,7 +37,10 @@ def export_all(root):
         if group=='security':sub=sub[sub.experiment.str.endswith('__none')]
         for metric in ['f1','average_precision']:
             fig,ax=plt.subplots(figsize=(9,4.5))
-            for name,g in sub.groupby('experiment'): ax.plot(g['round'],g[metric],label=LABEL.get(name,name),marker='.' if len(g)==1 else None)
+            for name,g in sub.groupby('experiment'):
+                divergent=(g['status']=='numerical_divergence').any()
+                ax.plot(g['round'],g[metric],label=LABEL.get(name,name)+(' (divergence)' if divergent else ''),linestyle='--' if divergent else '-',marker='.' if len(g)==1 else None)
+                if divergent: ax.scatter(g['round'].iloc[-1],g[metric].iloc[-1],marker='x',color='black',zorder=5)
             ax.set(xlabel='Round',ylabel=f'{metric} validation',ylim=(0,1));ax.legend(fontsize=8,ncol=2);save(fig,plots/f'{group}_convergence_{metric}.png')
     for test in ['full','17k']:
         df=all_df[all_df.test==test]

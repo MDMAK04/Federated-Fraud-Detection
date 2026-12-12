@@ -69,6 +69,8 @@ def run_one(root, group, name, method, epochs, clients, val, tests, cfg, device,
         for i in ids:
             w,k,loss,c=train_local(local,local_data[i],initial,epochs[i],cfg,cfg.seed+1000*rnd+i,device,method,control,controls[i])
             if i==cfg.malicious_client-1 and attack=='model_poisoning': w=initial+cfg.model_poison_scale*(w-initial)
+            if not torch.isfinite(w).all() or not np.isfinite(loss):
+                raise FloatingPointError("Mise à jour ou perte locale non finie")
             vectors.append(w); steps.append(k); losses.append(loss); new_controls.append(c)
         sync(device); train_sec=time.perf_counter()-tic; train_total+=train_sec; tic=time.perf_counter(); permutations=0; info={}; norms=[float((w-initial).norm()) for w in vectors]
         if group=='security':
@@ -78,6 +80,7 @@ def run_one(root, group, name, method, epochs, clients, val, tests, cfg, device,
         if method=='scaffold':
             for i,c in zip(ids,new_controls): controls[i]=c
             control=torch.stack(controls).mean(0)
+        if not torch.isfinite(updated).all(): raise FloatingPointError("Agrégation non finie")
         initial=updated; load_vector(model,initial); sync(device); agg_sec=time.perf_counter()-tic; agg_total+=agg_sec
         tic=time.perf_counter(); v=metrics(val[1],val[2],predict(model,val[0],device),cfg.threshold); sync(device); eval_sec=time.perf_counter()-tic; val_total+=eval_sec
         row={'round':rnd,'train_loss':float(np.average(losses,weights=counts)),'train_seconds':train_sec,'aggregation_seconds':agg_sec,'validation_seconds':eval_sec,'local_steps':sum(steps),'permuted_neurons':permutations,**{f'client_{i+1}_steps':k for i,k in zip(ids,steps)},**{f'client_{i+1}_update_norm':n for i,n in zip(ids,norms)},**info,**v}
@@ -92,6 +95,37 @@ def run_one(root, group, name, method, epochs, clients, val, tests, cfg, device,
     atomic_torch(folder/'model.pt',{'state_dict':model.cpu().state_dict(),'input_dim':d,'threshold':cfg.threshold,'features':FEATURES})
     result={**meta,'rounds':cfg.rounds,'train_seconds':train_total,'aggregation_seconds':agg_total,'validation_seconds':val_total,'test_seconds':times,'tests':final}
     atomic_json(result_file,result); return result
+
+def run_job(root, group, name, method, epochs, clients, val, tests, cfg, device,
+            signature, attack='none', defense='none', local_idx=None):
+    """Traiter une divergence comme un résultat, sans masquer les autres erreurs."""
+    folder = root / group / name
+    folder.mkdir(parents=True, exist_ok=True)
+    failure_path = folder / 'failure.json'
+    if failure_path.exists():
+        failure = json.loads(failure_path.read_text())
+        if failure.get('signature') != signature or (folder / 'metrics.json').exists():
+            raise ValueError('Statut de divergence incompatible')
+        print('SKIP divergence', group, name, flush=True)
+        return None
+    try:
+        return run_one(root, group, name, method, epochs, clients, val, tests,
+                       cfg, device, signature, attack, defense, local_idx)
+    except FloatingPointError as error:
+        checkpoint = folder / 'checkpoint.pt'
+        last_round = 0
+        if checkpoint.exists():
+            ck = torch.load(checkpoint, map_location='cpu', weights_only=True)
+            if ck['signature'] != signature:
+                raise ValueError('Checkpoint incompatible') from error
+            last_round = int(ck['round'])
+            pd.DataFrame(ck['history']).to_csv(folder / 'history.csv', index=False)
+        atomic_json(failure_path, {'group': group, 'experiment': name,
+            'signature': signature, 'status': 'numerical_divergence',
+            'last_completed_round': last_round, 'error': str(error)})
+        print(f'DIVERGENCE {group}/{name} après {last_round} rounds', flush=True)
+        return None
+
 
 def main():
     p=argparse.ArgumentParser(); p.add_argument('--data-dir',required=True); p.add_argument('--output',default='results'); p.add_argument('--source',choices=['auto','raw','processed'],default='auto'); p.add_argument('--suite',choices=['all','aggregations','security','heterogeneous','local'],default='all'); p.add_argument('--smoke',action='store_true'); p.add_argument('--rounds',type=int,default=30); p.add_argument('--seed',type=int,default=42); p.add_argument('--lr',type=float,default=.03); p.add_argument('--pos-weight',type=float,default=1.); p.add_argument('--device',choices=['auto','cpu','cuda'],default='auto'); p.add_argument('--threads',type=int,default=2); p.add_argument('--malicious-client',type=int,choices=[1,2,3],default=1); a=p.parse_args()
@@ -118,7 +152,7 @@ def main():
     if a.suite in ('all','security'): jobs += [('security',f'{at}__{de}','fedavg',equal,at,de,None) for at in ATTACKS for de in DEFENSES]
     if a.suite in ('all','local'): jobs += [('local',f'client_{i}','fedavg',equal,'none','none',i) for i in (1,2,3)]
     for group,name,method,epochs,attack,defense,local_idx in jobs:
-        run_one(root,group,name,method,epochs,clients,val,tests,cfg,device,sig,attack,defense,local_idx)
+        run_job(root,group,name,method,epochs,clients,val,tests,cfg,device,sig,attack,defense,local_idx)
     from experiments.plots import export_all
     export_all(root)
 if __name__=='__main__': main()

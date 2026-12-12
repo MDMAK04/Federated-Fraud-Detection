@@ -1,0 +1,30 @@
+{
+  "rounds": 30,
+  "local_epochs": 3,
+  "batch_size": 256,
+  "lr": 0.03,
+  "pos_weight": 1.0,
+  "mu": 0.01,
+  "beta": 0.9,
+  "threshold": 0.5,
+  "clip_norm": 1.0,
+  "seed": 42,
+  "malicious_client": 1,
+  "data_poison_rate": 0.5,
+  "backdoor_rate": 0.3,
+  "trigger_indices": [
+    0,
+    1
+  ],
+  "trigger_value": 5.0,
+  "model_poison_scale": -5.0,
+  "device": "auto",
+  "source": "raw",
+  "smoke": false,
+  "data_sha256": "5bfc0113eba71685489b2f5151d7209891f8c92b3bbd7fd61b40a699df3afad1",
+  "actual_device": "cuda",
+  "torch": "2.11.0+cu130",
+  "python": "3.13.16",
+  "code_sha256": "0e3009f009d618d1b943898d91c75ebc1e9ac3e9479691d4d3c225d29735e9dc",
+  "signature": "9679b0ee625198fe1fc37456edaaaa5e23c90d90913e3552220139bd948b355c"
+}
