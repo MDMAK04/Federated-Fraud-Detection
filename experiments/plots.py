@@ -42,7 +42,7 @@ def export_all(root):
                 ax.plot(g['round'],g[metric],label=LABEL.get(name,name)+(' (divergence)' if divergent else ''),linestyle='--' if divergent else '-',marker='.' if len(g)==1 else None)
                 if divergent: ax.scatter(g['round'].iloc[-1],g[metric].iloc[-1],marker='x',color='black',zorder=5)
             ax.set(xlabel='Round',ylabel=f'{metric} validation',ylim=(0,1));ax.legend(fontsize=8,ncol=2);save(fig,plots/f'{group}_convergence_{metric}.png')
-    for test in ['full','17k']:
+    for test in sorted(all_df.test.unique()):
         df=all_df[all_df.test==test]
         for group in ['aggregations','heterogeneous','local']:
             g=df[df.group==group].copy()
@@ -65,6 +65,41 @@ def export_all(root):
         for _,r in df.iterrows():
             fig,ax=plt.subplots(figsize=(4.5,3.8));matrix=np.array([[r.tn,r.fp],[r.fn,r.tp]],int);sns.heatmap(matrix,annot=True,fmt='d',cmap='Blues',cbar=False,xticklabels=['Normale','Fraude'],yticklabels=['Normale','Fraude'],ax=ax);ax.set(xlabel='Prédit',ylabel='Réel');dest=plots/'confusion'/r.group;dest.mkdir(parents=True,exist_ok=True);save(fig,dest/f'{r.experiment}_{test}.png')
         g=all_df[(all_df.test==test)&((all_df.group=='local')|((all_df.group=='aggregations')&(all_df.method=='fedavg')))];
-        if not g.empty:g[['experiment','f1','recall_type_1','recall_type_2','recall_type_3','macro_fraud_recall']].to_csv(tables/f'transfer_{test}.csv',index=False)
+        if (g.group=='local').any():g[['experiment','f1','recall_type_1','recall_type_2','recall_type_3','macro_fraud_recall']].to_csv(tables/f'transfer_{test}.csv',index=False)
+def extra_plots(root):
+    """Courbes multimetriques, diagnostics par categorie, et transfert local/global."""
+    from src.data import CATEGORIES
+    root=Path(root); plots=root/'plots'; tables=root/'tables'
+    hpath=tables/'all_histories.csv'; mpath=tables/'all_metrics.csv'
+    if not hpath.is_file() or not mpath.is_file(): return
+    h=pd.read_csv(hpath); m=pd.read_csv(mpath)
+    a=h[h.group=='aggregations']
+    if not a.empty:
+        names=['accuracy','precision','recall','f1','average_precision','auc_pr','auc_roc','macro_fraud_recall']
+        fig,axes=plt.subplots(4,2,figsize=(12,12))
+        for ax,key in zip(axes.ravel(),names):
+            for name,g in a.groupby('experiment'): ax.plot(g['round'],g[key],label=LABEL.get(name,name))
+            ax.set(title=key,xlabel='Round',ylabel='Validation',ylim=(0,1))
+        axes[0,0].legend(fontsize=7,ncol=2);save(fig,plots/'aggregations_convergence_all.png')
+    sh=h[h.group=='security']
+    if not sh.empty:
+        fig,axes=plt.subplots(2,2,figsize=(12,7))
+        for ax,attack in zip(axes.ravel(),ATT):
+            for name,g in sh[sh.experiment.str.startswith(attack+'__')].groupby('experiment'):
+                divergent=(g.status=='numerical_divergence').any();label=LABEL.get(name.split('__')[1],name)
+                ax.plot(g['round'],g.f1,label=label+(' (divergence)' if divergent else ''),linestyle='--' if divergent else '-')
+                if divergent:ax.scatter(g['round'].iloc[-1],g.f1.iloc[-1],marker='x',color='black')
+            ax.set(title=LABEL[attack],xlabel='Round',ylabel='F1 validation',ylim=(0,1));ax.legend(fontsize=7)
+        save(fig,plots/'security_convergence_all.png')
+    ag=m[(m.group=='aggregations')&(m.test=='full')]
+    if not ag.empty:
+        cols=['recall_cat_'+c for c in CATEGORIES]
+        mat=ag.set_index('method')[cols].rename(columns=dict(zip(cols,CATEGORIES)))
+        mat.to_csv(tables/'recall_by_category.csv')
+        fig,ax=plt.subplots(figsize=(12,5));sns.heatmap(mat.rename(index=LABEL),annot=True,fmt='.2f',vmin=0,vmax=1,cmap='viridis',ax=ax);ax.set(xlabel='Catégorie',ylabel='Agrégation');save(fig,plots/'recall_by_category.png')
+    tr=m[(m.test=='full')&((m.group=='local')|((m.group=='aggregations')&m.method.isin(['fedavg','fedavgm'])))].copy()
+    if (tr.group=='local').any():
+        cols=['recall_type_1','recall_type_2','recall_type_3'];tr[['experiment','f1',*cols,'macro_fraud_recall']].to_csv(tables/'transfer_full.csv',index=False)
+        fig,ax=plt.subplots(figsize=(8,4));sns.heatmap(tr.set_index('experiment')[cols],annot=True,fmt='.3f',vmin=0,vmax=1,cmap='viridis',ax=ax);save(fig,plots/'local_global_recall.png')
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('--output',default='results');export_all(p.parse_args().output)
+    p=argparse.ArgumentParser();p.add_argument('--output',default='results');a=p.parse_args();export_all(a.output);extra_plots(a.output)

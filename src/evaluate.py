@@ -2,11 +2,17 @@ import numpy as np
 import torch
 from sklearn.metrics import accuracy_score,precision_score,recall_score,f1_score,average_precision_score,roc_auc_score,confusion_matrix,precision_recall_curve,auc
 from .attacks import apply_backdoor_trigger
+from .data import FEATURES,CATEGORIES
 
 @torch.inference_mode()
 def predict(model,x,device,batch=16384):
     model.eval()
-    return np.concatenate([model(torch.as_tensor(x[i:i+batch],device=device)).sigmoid().cpu().numpy() for i in range(0,len(x),batch)])
+    parts=[]
+    for i in range(0,len(x),batch):
+        logits=model(torch.as_tensor(x[i:i+batch],device=device))
+        if not torch.isfinite(logits).all(): raise FloatingPointError('Logits non finis pendant l’évaluation')
+        parts.append(logits.sigmoid().cpu().numpy())
+    return np.concatenate(parts)
 
 def metrics(y,types,p,threshold=.5):
     pred=(p>=threshold).astype(int); tn,fp,fn,tp=confusion_matrix(y,pred,labels=[0,1]).ravel()
@@ -26,4 +32,8 @@ def evaluate(model,data,device,cfg):
     out['trigger_asr']=float(missed.mean()); out['clean_fraud_miss_rate']=float((~clean_detected).mean())
     out['trigger_asr_given_clean_detected']=float(missed[clean_detected].mean()) if clean_detected.any() else None
     out['clean_detected_support']=int(clean_detected.sum())
+    for cat in CATEGORIES:
+        subset=mask & (x[:,FEATURES.index('cat_'+cat)]==1)
+        out['support_cat_'+cat]=int(subset.sum())
+        out['recall_cat_'+cat]=float((p[subset]>=cfg.threshold).mean()) if subset.any() else None
     return out

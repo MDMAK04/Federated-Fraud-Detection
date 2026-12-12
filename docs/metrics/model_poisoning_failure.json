@@ -1,0 +1,8 @@
+{
+  "group": "security",
+  "experiment": "model_poisoning__none",
+  "signature": "b1e049652730f77ea7854d5174a444de996bcf8fe2037708a9197d70ce5f489a",
+  "status": "numerical_divergence",
+  "last_completed_round": 11,
+  "error": "Logits non finis pendant l\u2019\u00e9valuation"
+}

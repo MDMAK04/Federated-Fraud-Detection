@@ -9,7 +9,7 @@ def defend(name, initial, vectors, counts, clip_norm, f=1):
     elif name=='clipping':
         factors=(clip_norm/norms.clamp_min(1e-12)).clamp(max=1); meta['clipped_clients']=int((factors<1).sum())
         delta=average(list(stack*factors[:,None]),counts)
-    elif name=='median': delta=stack.median(dim=0).values
+    elif name=='median': delta=stack.sort(dim=0).values[len(vectors)//2]
     elif name=='krum':
         # Trois clients : extension heuristique à un voisin, pas de garantie Krum.
         distances=torch.cdist(stack,stack).square(); distances.fill_diagonal_(float('inf'))

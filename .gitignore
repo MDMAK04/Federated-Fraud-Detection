@@ -1,7 +1,12 @@
 data/
-results*/
-eda/
+/results*/
+/eda*/
+/pilot*/
+/smoke*/
 __pycache__/
 *.pyc
 .ipynb_checkpoints/
 .venv/
+*.pt
+*.pth
+*.zip

@@ -5,9 +5,9 @@ from torch import nn
 from torch.nn.utils import parameters_to_vector,vector_to_parameters
 
 class FraudMLP(nn.Module):
-    def __init__(self, d=12):
+    def __init__(self, d=43):
         super().__init__()
-        self.net=nn.Sequential(nn.Linear(d,64),nn.ReLU(),nn.Dropout(.2),nn.Linear(64,32),nn.ReLU(),nn.Dropout(.2),nn.Linear(32,1))
+        self.net=nn.Sequential(nn.Linear(d,128),nn.ReLU(),nn.Dropout(.2),nn.Linear(128,64),nn.ReLU(),nn.Dropout(.1),nn.Linear(64,1))
     def forward(self,x): return self.net(x).squeeze(-1)
 
 def seed_all(seed):
@@ -27,12 +27,12 @@ def train_local(model, data, initial, epochs, cfg, seed, device, method='fedavg'
     loss_fn=nn.BCEWithLogitsLoss(pos_weight=torch.tensor(cfg.pos_weight,device=device))
     ref=[p.detach().clone() for p in model.parameters()]
     correction=control-local_control if method=='scaffold' else None
-    steps=0; loss_sum=0.; seen=0
+    steps=0; loss_sum=torch.zeros((),device=device); seen=0
     for _ in range(epochs):
         order=torch.randperm(len(y),device=device)
         for ids in order.split(cfg.batch_size):
             optimizer.zero_grad(set_to_none=True)
-            loss=loss_fn(model(x[ids]),y[ids]); loss_sum+=loss.detach().item()*len(ids); seen+=len(ids)
+            loss=loss_fn(model(x[ids]),y[ids]); loss_sum+=loss.detach()*len(ids); seen+=len(ids)
             if method in ('fedprox','hybrid'):
                 loss=loss+cfg.mu/2*sum((p-r).square().sum() for p,r in zip(model.parameters(),ref))
             loss.backward()
@@ -44,4 +44,4 @@ def train_local(model, data, initial, epochs, cfg, seed, device, method='fedavg'
     end=flatten(model)
     if not torch.isfinite(end).all(): raise FloatingPointError('Mise à jour non finie')
     new_control=local_control-control+(initial-end)/(steps*cfg.lr) if method=='scaffold' else None
-    return end,steps,loss_sum/seen,new_control
+    return end,steps,float(loss_sum.item()/seen),new_control

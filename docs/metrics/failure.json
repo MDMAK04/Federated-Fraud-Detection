@@ -1,7 +1,0 @@
-{
-  "group": "security",
-  "experiment": "model_poisoning__none",
-  "status": "numerical_divergence",
-  "last_completed_round": 14,
-  "error": "Mise \u00e0 jour non finie"
-}

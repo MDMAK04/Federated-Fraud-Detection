@@ -1,0 +1,7 @@
+{
+  "selected_pos_weight": 5.0,
+  "pilot_enabled": true,
+  "pilot_rounds": 12,
+  "selection_metric": "validation_f1_last_round",
+  "threshold": 0.5
+}

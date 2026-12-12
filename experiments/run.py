@@ -1,4 +1,4 @@
-"""Lancement de toutes les expériences, sans réentraîner pour chaque jeu de test."""
+"""Lancement de toutes les expériences sur le dataset intégral, avec test unique."""
 import argparse, dataclasses, hashlib, json, platform, time
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,10 +15,10 @@ from src.evaluate import evaluate,metrics,predict
 ATTACKS=['none','data_poisoning','backdoor','model_poisoning']
 @dataclass
 class Config:
-    rounds:int=30
+    rounds:int=60
     local_epochs:int=3
-    batch_size:int=256
-    lr:float=.03
+    batch_size:int=512
+    lr:float=.05
     pos_weight:float=1.0
     mu:float=.01
     beta:float=.9
@@ -87,7 +87,7 @@ def run_one(root, group, name, method, epochs, clients, val, tests, cfg, device,
         history.append(row)
         atomic_torch(checkpoint,{'signature':signature,'round':rnd,'weights':initial,'velocity':velocity,'control':control,'controls':controls,'history':history,'times':[train_total,agg_total,val_total]})
         pd.DataFrame(history).to_csv(folder/'history.csv',index=False)
-        print(f'{group}/{name} | round {rnd:02d}/{cfg.rounds} | val F1={v["f1"]:.4f}',flush=True)
+        print(f'{group}/{name} | round {rnd:02d}/{cfg.rounds} | val F1={v["f1"]:.4f} | P={v["precision"]:.4f} R={v["recall"]:.4f} AP={v["average_precision"]:.4f}',flush=True)
     pd.DataFrame(history).to_csv(folder/'history.csv',index=False)
     load_vector(model,initial); final={}; times={}
     for k,data in tests.items():
@@ -128,14 +128,22 @@ def run_job(root, group, name, method, epochs, clients, val, tests, cfg, device,
 
 
 def main():
-    p=argparse.ArgumentParser(); p.add_argument('--data-dir',required=True); p.add_argument('--output',default='results'); p.add_argument('--source',choices=['auto','raw','processed'],default='auto'); p.add_argument('--suite',choices=['all','aggregations','security','heterogeneous','local'],default='all'); p.add_argument('--smoke',action='store_true'); p.add_argument('--rounds',type=int,default=30); p.add_argument('--seed',type=int,default=42); p.add_argument('--lr',type=float,default=.03); p.add_argument('--pos-weight',type=float,default=1.); p.add_argument('--device',choices=['auto','cpu','cuda'],default='auto'); p.add_argument('--threads',type=int,default=2); p.add_argument('--malicious-client',type=int,choices=[1,2,3],default=1); a=p.parse_args()
-    if a.rounds<1 or a.lr<=0 or a.pos_weight<=0: p.error('Hyperparamètres invalides')
-    cfg=Config(rounds=1 if a.smoke else a.rounds,local_epochs=1 if a.smoke else 3,seed=a.seed,lr=a.lr,pos_weight=a.pos_weight,device=a.device,malicious_client=a.malicious_client,batch_size=64 if a.smoke else 256)
+    p=argparse.ArgumentParser(); p.add_argument('--data-dir',required=True); p.add_argument('--output',default='results'); p.add_argument('--source',choices=['auto','raw'],default='auto'); p.add_argument('--suite',choices=['all','aggregations','security'],default='all'); p.add_argument('--smoke',action='store_true'); p.add_argument('--rounds',type=int,default=60); p.add_argument('--seed',type=int,default=42); p.add_argument('--lr',type=float,default=.05); p.add_argument('--pos-weight',default='5',help='auto = normales / fraudes sur le train, ou un nombre positif'); p.add_argument('--batch-size',type=int,default=1024); p.add_argument('--device',choices=['auto','cpu','cuda'],default='auto'); p.add_argument('--threads',type=int,default=2); p.add_argument('--malicious-client',type=int,choices=[1,2,3],default=1); p.add_argument('--normal-limit',type=int,default=None); a=p.parse_args()
+    if a.rounds<1 or a.lr<=0 or a.batch_size<1: p.error('Hyperparamètres invalides')
+    try: weight = 1.0 if a.pos_weight=='auto' else float(a.pos_weight)
+    except ValueError: p.error('--pos-weight doit être auto ou un nombre positif')
+    if not np.isfinite(weight) or weight<=0: p.error('Poids de classe invalide')
+    cfg=Config(rounds=1 if a.smoke else a.rounds,local_epochs=1 if a.smoke else 3,seed=a.seed,lr=a.lr,pos_weight=weight,device=a.device,malicious_client=a.malicious_client,batch_size=64 if a.smoke else a.batch_size)
     torch.set_num_threads(a.threads); device=torch.device('cuda' if a.device=='auto' and torch.cuda.is_available() else ('cpu' if a.device=='auto' else a.device)); print('Device:',device,flush=True)
     if device.type=='cuda' and not torch.cuda.is_available():raise RuntimeError('CUDA indisponible')
     torch.use_deterministic_algorithms(True,warn_only=True)
     root=Path(a.output); root.mkdir(parents=True,exist_ok=True)
-    clients,val,tests,mode=prepare(a.data_dir,root/'dataset',cfg.seed,a.source,a.smoke)
+    clients,val,tests,mode=prepare(a.data_dir,root/'dataset',cfg.seed,a.source,a.smoke,a.normal_limit)
+    if a.pos_weight=='auto' and not a.smoke:
+        positives=sum(int(c[1].sum()) for c in clients)
+        negatives=sum(len(c[1]) for c in clients)-positives
+        cfg.pos_weight=negatives/positives
+    print('Poids positif:',cfg.pos_weight,'| Batch size:',cfg.batch_size,flush=True)
     digest=hashlib.sha256()
     for split in clients+[val]+list(tests.values()):
         for arr in split: digest.update(np.ascontiguousarray(arr).tobytes())
@@ -146,13 +154,11 @@ def main():
     config_path=root/'config.json'
     if config_path.exists() and json.loads(config_path.read_text())['signature']!=sig:raise ValueError('Résultats existants incompatibles : choisir un autre --output')
     atomic_json(config_path,{**config,'signature':sig})
-    equal=[cfg.local_epochs]*3; unequal=[1,2,3] if a.smoke else [1,3,5]; jobs=[]
+    equal=[cfg.local_epochs]*3; jobs=[]
     if a.suite in ('all','aggregations'): jobs += [('aggregations',m,m,equal,'none','none',None) for m in METHODS]
-    if a.suite in ('all','heterogeneous'): jobs += [('heterogeneous',m,m,unequal,'none','none',None) for m in ['fedavg','fedprox','fednova','hybrid']]
     if a.suite in ('all','security'): jobs += [('security',f'{at}__{de}','fedavg',equal,at,de,None) for at in ATTACKS for de in DEFENSES]
-    if a.suite in ('all','local'): jobs += [('local',f'client_{i}','fedavg',equal,'none','none',i) for i in (1,2,3)]
     for group,name,method,epochs,attack,defense,local_idx in jobs:
         run_job(root,group,name,method,epochs,clients,val,tests,cfg,device,sig,attack,defense,local_idx)
-    from experiments.plots import export_all
-    export_all(root)
+    from experiments.plots import export_all,extra_plots
+    export_all(root);extra_plots(root)
 if __name__=='__main__': main()

@@ -1,9 +1,9 @@
 {
-  "rounds": 30,
+  "rounds": 60,
   "local_epochs": 3,
-  "batch_size": 256,
-  "lr": 0.03,
-  "pos_weight": 1.0,
+  "batch_size": 1024,
+  "lr": 0.05,
+  "pos_weight": 5.0,
   "mu": 0.01,
   "beta": 0.9,
   "threshold": 0.5,
@@ -18,13 +18,20 @@
   ],
   "trigger_value": 5.0,
   "model_poison_scale": -5.0,
-  "device": "auto",
-  "source": "raw",
-  "smoke": false,
-  "data_sha256": "5bfc0113eba71685489b2f5151d7209891f8c92b3bbd7fd61b40a699df3afad1",
-  "actual_device": "cuda",
-  "torch": "2.11.0+cu130",
-  "python": "3.13.16",
-  "code_sha256": "0e3009f009d618d1b943898d91c75ebc1e9ac3e9479691d4d3c225d29735e9dc",
-  "signature": "9679b0ee625198fe1fc37456edaaaa5e23c90d90913e3552220139bd948b355c"
+  "device": "cuda",
+  "kind": "final",
+  "data_sha256": "1765f6a48e96ae59f38f72fe264c4645ead075301fad24134489e1db2cfbe86b",
+  "code_sha256": "8e090f3bab1461dbcec8d0ce1006c63adaac81c46e5b2d582bac34dad41f4890",
+  "source": "behavioral_v4",
+  "normal_limit": null,
+  "versions": {
+    "python": "3.13.16",
+    "torch": "2.11.0+cu130",
+    "pandas": "2.3.3",
+    "numpy": "2.1.3",
+    "sklearn": "1.6.1",
+    "scipy": "1.16.3"
+  },
+  "device_name": "Tesla T4",
+  "signature": "b1e049652730f77ea7854d5174a444de996bcf8fe2037708a9197d70ce5f489a"
 }

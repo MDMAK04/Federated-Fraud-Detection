@@ -14,10 +14,10 @@ class Tests(unittest.TestCase):
     def test_fedma_permutation(self):
         torch.manual_seed(5); model=FraudMLP(); ref=flatten(model); m=load_vector(FraudMLP(),ref)
         with torch.no_grad():
-            p=torch.randperm(64); m.net[0].weight.copy_(m.net[0].weight[p].clone());m.net[0].bias.copy_(m.net[0].bias[p].clone());m.net[3].weight.copy_(m.net[3].weight[:,p].clone())
-            p=torch.randperm(32);m.net[3].weight.copy_(m.net[3].weight[p].clone());m.net[3].bias.copy_(m.net[3].bias[p].clone());m.net[6].weight.copy_(m.net[6].weight[:,p].clone())
-        x=torch.randn(30,12);model.eval();m.eval();self.assertTrue(torch.allclose(model(x),m(x),atol=1e-6))
-        aligned,n=align_mlp(flatten(m),ref,12);self.assertGreater(n,0);self.assertTrue(torch.allclose(ref,aligned))
+            p=torch.randperm(128); m.net[0].weight.copy_(m.net[0].weight[p].clone());m.net[0].bias.copy_(m.net[0].bias[p].clone());m.net[3].weight.copy_(m.net[3].weight[:,p].clone())
+            p=torch.randperm(64);m.net[3].weight.copy_(m.net[3].weight[p].clone());m.net[3].bias.copy_(m.net[3].bias[p].clone());m.net[6].weight.copy_(m.net[6].weight[:,p].clone())
+        x=torch.randn(30,43);model.eval();m.eval();self.assertTrue(torch.allclose(model(x),m(x),atol=1e-6))
+        aligned,n=align_mlp(flatten(m),ref,43);self.assertGreater(n,0);self.assertTrue(torch.allclose(ref,aligned))
     def test_defenses(self):
         w=torch.zeros(2); vs=[torch.tensor([1.,0.]),torch.tensor([1.1,0.]),torch.tensor([100.,0.])]
         clipped,info,_=defend('clipping',w,vs,[1,1,1],1.);self.assertLessEqual(float(clipped.norm()),1.00001);self.assertEqual(info['clipped_clients'],2)
